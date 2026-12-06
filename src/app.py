@@ -1,4 +1,4 @@
-"""Interactive attacking-performance dashboard for La Liga 2015–16.
+"""Interactive attacking-performance dashboard for multiple La Liga seasons.
 
 The sidebar controls which analysis is shown. Each page keeps its own
 filters and explanations, while both datasets are loaded only once per run.
@@ -20,7 +20,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 
 st.set_page_config(
     page_title="La Liga Attacking Analytics",
-    page_icon="⚽",
+    page_icon="\u26BD",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -30,17 +30,37 @@ st.set_page_config(
 # reading the same CSV files from disk on every interaction.
 @st.cache_data
 def load_data():
-    players_df = pd.read_csv(DATA_DIR / "players.csv")
-    shots_df = pd.read_csv(DATA_DIR / "shots.csv")
+    player_frames = []
+    shot_frames = []
+
+    # Load player datasets from all available seasons.
+    for file in sorted(DATA_DIR.glob("players_la_liga_*.csv")):
+        season = file.stem.split("_")[-1]
+        df = pd.read_csv(file)
+        df["season"] = season
+        player_frames.append(df)
+
+    # Load shot datasets and standardize season labels.
+    for file in sorted(DATA_DIR.glob("shots_la_liga_*.csv")):
+        season = file.stem.split("_")[-1]
+        df = pd.read_csv(file)
+        df["season"] = season
+        shot_frames.append(df)
+
+    # Combine individual seasons into two DataFrames.
+    players_df = pd.concat(player_frames, ignore_index=True)
+    shots_df = pd.concat(shot_frames, ignore_index=True)
+
     return players_df, shots_df
 
 
-players, shots = load_data()
+all_players, all_shots = load_data()
 
+SEASONS = sorted(all_players["season"].unique())
 # Only navigation stays in the sidebar. The selected page renders its
 # own title, filters, chart and notes in the main content area.
-st.sidebar.title("⚽ La Liga Analytics")
-st.sidebar.caption("2015–16 Season")
+st.sidebar.title("\u26BD La Liga Analytics")
+st.sidebar.caption("2014/15 - 2018/19")
 st.sidebar.divider()
 page = st.sidebar.radio(
     "Explore",
@@ -49,6 +69,22 @@ page = st.sidebar.radio(
 )
 st.sidebar.divider()
 st.sidebar.caption("Attacking Performance Analytics")
+# Each dashboard page has its own season selector.
+selected_season = st.selectbox(
+    "Select season",
+    options=SEASONS,
+    index=SEASONS.index("15-16"),
+    key=f"season_{page}"
+)
+
+# Filter both datasets to the selected season.
+players = all_players[
+    all_players["season"] == selected_season
+].copy()
+
+shots = all_shots[
+    all_shots["season"] == selected_season
+].copy()
 
 
 def get_filtered_forwards():
@@ -56,27 +92,43 @@ def get_filtered_forwards():
     # The position field can contain multiple positions. Checking for "F"
     # includes anyone listed as a forward, even if they also play elsewhere.
     forwards = players[
-        players["position"].str.contains("F")
+        players["position"].str.contains("F", na=False)
     ].copy()
 
+    # Separate clubs for players who played for multiple teams.
     # Sorting keeps the team menu predictable when we switch pages.
-    teams = sorted(forwards["team_title"].unique())
+    teams = sorted(
+        forwards["team_title"]
+        .dropna()
+        .str.split(",")
+        .explode()
+        .str.strip()
+        .unique()
+    )
 
     team_options = ["All Teams"] + teams
 
     selected_team = st.selectbox(
         "Select a team",
-        options=team_options
+        options=team_options,
+        key=f"team_{page}_{selected_season}"
     )
 
     # Only narrow the dataset when a club is selected. The original
     # players dataframe stays unchanged for the other dashboard pages.
     if selected_team != "All Teams":
         forwards = forwards[
-            forwards["team_title"] == selected_team
+            forwards["team_title"].fillna("").apply(
+                lambda teams: selected_team in [
+                    team.strip() for team in teams.split(",")
+                ]
+            )
         ].copy()
 
-
+        st.caption(
+            "Statistics represent the player's full season, "
+            "including other clubs if they transferred."
+        )
 
     min_minutes = st.slider(
         "Minimum minutes played",
@@ -105,8 +157,11 @@ def get_filtered_forwards():
 
 
 if page == "Overview":
-    st.title("⚽ La Liga Attacking Analytics")
-    st.write("Explore attacking player performance during the 2015–16 La Liga season.")
+    st.title("\u26BD La Liga Attacking Analytics")
+    st.write(
+        f"Explore attacking player performance during "
+        f"the 20{selected_season} La Liga season."
+    )
     st.subheader("Dataset Overview")
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -128,6 +183,9 @@ elif page == "Goals per 90":
     st.title("Goals per 90")
     st.write("Compare forwards' scoring rates with team and playing-time filters.")
     forwards = get_filtered_forwards()
+    if forwards.empty:
+        st.warning("No players match the selected filters.")
+        st.stop()
     # nlargest chooses the ten highest scoring rates after filters.
     top_10 = forwards.nlargest(10, "goals_per_90")
 
@@ -162,6 +220,9 @@ elif page == "Goals vs xG":
     st.title("Goals vs Expected Goals")
     st.write("Compare actual goals with the quality of players' chances.")
     forwards = get_filtered_forwards()
+    if forwards.empty:
+        st.warning("No players match the selected filters.")
+        st.stop()
     st.subheader("Goals vs Expected Goals (xG)")
 
     # Each point is one forward; bubble area reflects shot volume,
@@ -239,7 +300,7 @@ elif page == "Player Shot Map":
 
     st.caption(
         "Explore where players attempted their shots during "
-        "the 2015–16 La Liga season."
+        f"the 20{selected_season} La Liga season."
     )
 
     # The selector searches actual names found in the shots file.
@@ -249,7 +310,8 @@ elif page == "Player Shot Map":
         "Select a player",
         options=shot_players,
         index=shot_players.index("Lionel Messi")
-        if "Lionel Messi" in shot_players else 0
+        if "Lionel Messi" in shot_players else 0,
+        key=f"shot_player_{selected_season}"
     )
 
     # Work on a copy because we add pitch coordinates below.
