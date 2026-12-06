@@ -11,6 +11,8 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from analysis import load_seasons, player_trends, TREND_METRICS
+from visualizations import plot_player_trends
 
 
 # Resolve paths relative to this file rather than the terminal's folder.
@@ -30,28 +32,7 @@ st.set_page_config(
 # reading the same CSV files from disk on every interaction.
 @st.cache_data
 def load_data():
-    player_frames = []
-    shot_frames = []
-
-    # Load player datasets from all available seasons.
-    for file in sorted(DATA_DIR.glob("players_la_liga_*.csv")):
-        season = file.stem.split("_")[-1]
-        df = pd.read_csv(file)
-        df["season"] = season
-        player_frames.append(df)
-
-    # Load shot datasets and standardize season labels.
-    for file in sorted(DATA_DIR.glob("shots_la_liga_*.csv")):
-        season = file.stem.split("_")[-1]
-        df = pd.read_csv(file)
-        df["season"] = season
-        shot_frames.append(df)
-
-    # Combine individual seasons into two DataFrames.
-    players_df = pd.concat(player_frames, ignore_index=True)
-    shots_df = pd.concat(shot_frames, ignore_index=True)
-
-    return players_df, shots_df
+    return load_seasons(DATA_DIR)
 
 
 all_players, all_shots = load_data()
@@ -64,27 +45,28 @@ st.sidebar.caption("2014/15 - 2018/19")
 st.sidebar.divider()
 page = st.sidebar.radio(
     "Explore",
-    ["Overview", "Goals per 90", "Goals vs xG", "Player Shot Map", "Correlations"],
+    ["Overview", "Goals per 90", "Goals vs xG", "Player Shot Map", "Player Trends", "Correlations"],
     label_visibility="collapsed",
 )
 st.sidebar.divider()
 st.sidebar.caption("Attacking Performance Analytics")
 # Each dashboard page has its own season selector.
-selected_season = st.selectbox(
-    "Select season",
-    options=SEASONS,
-    index=SEASONS.index("15-16"),
-    key=f"season_{page}"
-)
+if page != "Player Trends":
+    selected_season = st.selectbox(
+        "Select season",
+        options=SEASONS,
+        index=SEASONS.index("15-16"),
+        key=f"season_{page}"
+    )
 
-# Filter both datasets to the selected season.
-players = all_players[
-    all_players["season"] == selected_season
-].copy()
+    # Filter both datasets to the selected season.
+    players = all_players[
+        all_players["season"] == selected_season
+    ].copy()
 
-shots = all_shots[
-    all_shots["season"] == selected_season
-].copy()
+    shots = all_shots[
+        all_shots["season"] == selected_season
+    ].copy()
 
 
 def get_filtered_forwards():
@@ -609,3 +591,30 @@ elif page == "Correlations":
         "These correlations use season totals, so playing time may "
         "influence the relationships. Correlation does not imply causation."
     )
+
+
+elif page == "Player Trends":
+    st.title("Player Performance Trends")
+    st.write("Compare attacking performance across multiple La Liga seasons.")
+
+    # Select players by stable IDs rather than club or name alone.
+    names = all_players.drop_duplicates("id").set_index("id")["player_name"].to_dict()
+    options = sorted(names, key=lambda player_id: names[player_id])
+    defaults = [player_id for player_id in options if names[player_id] in ["Lionel Messi", "Cristiano Ronaldo"]]
+    selected_ids = st.multiselect("Select players", options, default=defaults, format_func=lambda player_id: names[player_id])
+
+    # Use a contiguous season range so missing seasons remain visible.
+    start, end = st.select_slider("Season range", options=SEASONS, value=(SEASONS[0], SEASONS[-1]))
+    selected_seasons = SEASONS[SEASONS.index(start):SEASONS.index(end) + 1]
+    metric_label = st.selectbox("Performance metric", list(TREND_METRICS))
+
+    if not selected_ids:
+        st.info("Select at least one player to display trends.")
+    else:
+        trends = player_trends(all_players, selected_ids, selected_seasons)
+        fig = plot_player_trends(trends, metric_label, selected_seasons)
+        st.plotly_chart(fig, use_container_width=True)
+        st.caption("Missing seasons are gaps, not zero performance. Per-90 rates are undefined for zero minutes.")
+        # Show the underlying values for precise comparisons.
+        table = trends[["player_name", "season", "team_title", "time", TREND_METRICS[metric_label]]].copy()
+        st.dataframe(table.rename(columns={"player_name": "Player", "season": "Season", "team_title": "Club", "time": "Minutes", TREND_METRICS[metric_label]: metric_label}), hide_index=True)
